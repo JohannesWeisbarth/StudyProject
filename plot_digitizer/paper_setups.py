@@ -45,6 +45,6 @@ PAPERS: dict[str, dict] = {
                       "stress_unit": "MPa", "uts": 248.0},
 }
 
-# The curves that end in failure, by paper, at their stress level in stress_unit. They have no plateau, so the dataset
-# leaves them out. Jia2023 and Dolbachin2025 don't show a failing curve.
+# The curves that end in failure, by paper, at their stress level in stress_unit. They have no plateau, thus are left
+# out.
 FAILURE_CURVES = {"Montesano2013_CS": 85.0, "Huang2019_IJF": 90.0, "Huang2020_EFM": 85.0, "Najd2022": 170.0}

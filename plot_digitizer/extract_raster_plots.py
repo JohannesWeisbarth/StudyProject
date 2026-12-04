@@ -27,6 +27,7 @@ DARK_THRESHOLD = 110         # all colour channels below this count as black (fr
 FOREGROUND_DISTANCE = 120    # min RGB distance from white for a pixel to count as curve ink
 FRAME_MARGIN = 3             # px ignored next to the frame
 TICK_MARGIN = 8              # px next to the left/bottom frame where black tick marks are ignored
+TICK_WIDTH = 5               # max px over which a tick mark touches the frame
 MIN_CURVE_COLUMNS = 30       # min pixel columns for a colour cluster to count as a curve
 _OCR_ENGINE = None
 LABEL_GAP = 6                # px between the frame and the tick label band
@@ -37,7 +38,7 @@ COLOR_TOLERANCE = 45         # max RGB distance between a pixel and its curve co
 MAX_TRACK_GAP = 150          # max pixel columns a curve may be hidden behind other curves
 MAX_STEP = 3                 # px a curve may move vertically per column beyond its own thickness
 GAP_SLOPE = 0.5              # px of extra vertical movement allowed per hidden column
-JUMP_COST = 0.2              # track score lost per px of vertical jump
+JUMP_COST = 0.2              # track score lost per px of vertical gap between the runs of two columns
 GAP_COST = 0.1               # track score lost per hidden column; low, so short visible pieces of a mostly hidden curve still connect
 # Dolbachinn and Najd show figures of a whole step test: one red temperature line over the time, the blocks are marked by grey load bars.
 GREY_SATURATION = 20         # max difference between the colour channels of a grey pixel
@@ -229,10 +230,25 @@ def curve_ink_mask(pixels: np.ndarray, frame: tuple[int, int, int, int], text_bo
     inside = np.zeros_like(mask)
     inside[y_top + FRAME_MARGIN:y_bottom - FRAME_MARGIN, x_left + FRAME_MARGIN:x_right - FRAME_MARGIN] = True
     mask &= inside
-    # Black tick marks stick into the plot along the left and bottom frame.
+    # Black tick marks stick into the plot from the left and bottom frame. A tick is a short stub that touches the frame
+    # over at most TICK_WIDTH px, a black curve along the frame touches it over a longer stretch. So only the black
+    # pixels of the stubs are removed, and a black curve close to the frame is kept.
     is_black = pixels.max(axis=2) < DARK_THRESHOLD
-    mask[:, :x_left + TICK_MARGIN + FRAME_MARGIN] &= ~is_black[:, :x_left + TICK_MARGIN + FRAME_MARGIN]
-    mask[y_bottom - TICK_MARGIN - FRAME_MARGIN:, :] &= ~is_black[y_bottom - TICK_MARGIN - FRAME_MARGIN:, :]
+    # The frame lines are a few px thick: the first row above the bottom line and the first column right of the left line.
+    frame_top, frame_right = y_bottom, x_left
+    while is_black[frame_top - 1, x_left:x_right].mean() > 0.9:
+        frame_top -= 1
+    while is_black[y_top:y_bottom, frame_right + 1].mean() > 0.9:
+        frame_right += 1
+    tick_end_row, tick_end_column = y_bottom - TICK_MARGIN - FRAME_MARGIN, x_left + TICK_MARGIN + FRAME_MARGIN
+    for start, end in dark_runs(is_black[frame_top - 1, frame_right + 1:x_right], max_gap=1):
+        if end - start < TICK_WIDTH:
+            columns = slice(frame_right + start, frame_right + end + 3)
+            mask[tick_end_row:frame_top, columns] &= ~is_black[tick_end_row:frame_top, columns]
+    for start, end in dark_runs(is_black[y_top:frame_top, frame_right + 1], max_gap=1):
+        if end - start < TICK_WIDTH:
+            rows = slice(y_top + start - 1, y_top + end + 2)
+            mask[rows, frame_right + 1:tick_end_column] &= ~is_black[rows, frame_right + 1:tick_end_column]
     # Text inside the plot (curve labels).
     for _, x0, y0, x1, y1 in text_boxes:
         mask[max(int(y0) - 2, 0):int(y1) + 3, max(int(x0) - 2, 0):int(x1) + 3] = False
@@ -251,7 +267,7 @@ def track_curve(columns: np.ndarray, rows: np.ndarray) -> np.ndarray:
 
     Per pixel column the pixels form vertical runs: the curve itself, plus stray pixels of
     other curves with a similar colour. The path picks at most one run per column and may
-    skip columns where the curve is hidden behind others, paying for vertical jumps and
+    skip columns where the curve is hidden behind others, paying for vertical gaps between runs and
     skipped columns (dynamic programming over the runs). Hidden stretches stay empty."""
     order = np.lexsort((rows, columns))
     sorted_rows, sorted_columns = rows[order], columns[order]
@@ -267,9 +283,11 @@ def track_curve(columns: np.ndarray, rows: np.ndarray) -> np.ndarray:
         if first == last:
             continue
         column_steps = run_columns[run] - run_columns[first:last]
-        jumps = np.abs(run_rows[run] - run_rows[first:last])
-        reachable = jumps <= (run_sizes[run] + run_sizes[first:last]) / 2 + MAX_STEP + GAP_SLOPE * (column_steps - 1)
-        candidate_scores = np.where(reachable, score[first:last] - JUMP_COST * jumps - GAP_COST * (column_steps - 1), -np.inf)
+        # The vertical gap between the runs, 0 if they touch. A steep line has tall runs that touch from column to column,
+        # so it costs nothing, though its centre moves by several px per column.
+        gaps = np.maximum(0, np.abs(run_rows[run] - run_rows[first:last]) - (run_sizes[run] + run_sizes[first:last]) / 2)
+        reachable = gaps <= MAX_STEP + GAP_SLOPE * (column_steps - 1)
+        candidate_scores = np.where(reachable, score[first:last] - JUMP_COST * gaps - GAP_COST * (column_steps - 1), -np.inf)
         best = int(np.argmax(candidate_scores))
         if candidate_scores[best] > 0:
             score[run] += candidate_scores[best]
@@ -300,6 +318,67 @@ def trace_curves(pixels: np.ndarray, mask: np.ndarray, curve_colors: np.ndarray)
     return curves, colors
 
 
+def trace_through_ink(ink: np.ndarray, start: tuple[float, float], end: tuple[float, float]) -> np.ndarray | None:
+    """The smoothest path through the ink from start to end, both (column, row) -> (column, row) array of the columns in
+    between, or None if the ink does not connect them.
+
+    The path takes one ink pixel per column. Between two neighbouring columns it may only move within ink, so it cannot
+    cross the white space between two curves. Among these paths it takes the one with the smallest sum of squared
+    vertical steps, which is a straight line where the ink allows it (dynamic programming over the rows). Columns
+    without ink, such as the frame margin, are skipped and impose no constraint."""
+    start_column, start_row = int(round(start[0])), start[1]
+    end_column, end_row = int(round(end[0])), end[1]
+    columns = [column for column in range(start_column + 1, end_column) if ink[:, column].any()]
+    # Cost of the best path to every ink row of the current column, and the row it came from in the previous column.
+    previous_column, previous_rows = start_column, np.array([start_row])
+    costs = np.zeros(1)
+    came_from: list[np.ndarray] = []
+    for column in columns + [end_column]:
+        rows = np.where(ink[:, column])[0] if column != end_column else np.array([end_row])
+        steps = rows[None, :] - previous_rows[:, None]
+        step_costs = steps ** 2 / (column - previous_column)
+        if column - previous_column == 1:
+            # The step must stay within one run of ink of the two columns together. The run of a row is labelled by the
+            # number of non-ink rows above it.
+            joint_ink = ink[:, previous_column] | ink[:, column]
+            run_labels = np.cumsum(~joint_ink)
+            same_run = (run_labels[np.round(previous_rows).astype(int)][:, None]
+                        == run_labels[np.round(rows).astype(int)][None, :])
+            step_costs = np.where(same_run, step_costs, np.inf)
+        total_costs = costs[:, None] + step_costs
+        best = np.argmin(total_costs, axis=0)
+        costs = total_costs[best, np.arange(len(rows))]
+        came_from.append(best)
+        previous_column, previous_rows = column, rows
+        if not np.isfinite(costs).any():
+            return None
+    # Follow the best path back from the end.
+    path_rows, index = [], 0
+    all_rows = [np.where(ink[:, column])[0] for column in columns]
+    for step in range(len(columns) - 1, -1, -1):
+        index = came_from[step + 1][index]
+        path_rows.append(all_rows[step][index])
+    return np.column_stack([columns, path_rows[::-1]]).astype(float)
+
+
+def fill_hidden_stretches(curve: np.ndarray, ink: np.ndarray, origin: tuple[float, float]) -> np.ndarray:
+    """Fill the stretches where a curve is hidden behind other curves -> (column, row) array from the origin on.
+
+    A hidden curve lies under the ink that covers it, so it is followed through the ink of any colour
+    (trace_through_ink). A stretch is filled only between two known points, so the path cannot drift off to another
+    curve: between two visible pieces of the curve, and before its first visible point from the origin, where every
+    temperature rise starts. A stretch that the ink does not connect stays empty."""
+    points = np.vstack([origin, curve])
+    pieces = [points[:1]]
+    for start, end in zip(points[:-1], points[1:]):
+        if end[0] - start[0] > 1:
+            filled = trace_through_ink(ink, start, end)
+            if filled is not None:
+                pieces.append(filled)
+        pieces.append(end[None, :])
+    return np.vstack(pieces)
+
+
 def extract_jia2023_fig14(document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
     """Digitize Fig. 14 of Jia2023: the temperature increase in °C over the cycles for 20 stress levels.
     The figure is an image. The curves are found by their colours."""
@@ -328,6 +407,9 @@ def extract_jia2023_fig14(document: pymupdf.Document, page: pymupdf.Page, captio
     curves, colors = trace_curves(pixels, mask, np.array([hex_to_rgb(color) for color in curve_names]))
     logger.info(f"Found {len(curves)} of {len(curve_names)} curves")
     names = [curve_names[rgb_to_hex(color)] for color in colors]
+    # Every curve starts at 0 cycles and 0 °C. The pixel of the origin follows from the calibration.
+    origin = (-x_intercept / x_slope, -y_intercept / y_slope)
+    curves = [fill_hidden_stretches(curve, mask, origin) for curve in curves]
 
     lines: dict[float, np.ndarray] = {
         parse_stress_level(curve_name): np.column_stack([x_slope * curve[:, 0] + x_intercept, y_slope * curve[:, 1] + y_intercept])
@@ -336,10 +418,18 @@ def extract_jia2023_fig14(document: pymupdf.Document, page: pymupdf.Page, captio
         raise ExtractionError("Nothing extracted.")
 
     line_colors = {parse_stress_level(curve_name): color / 255.0 for curve_name, color in zip(names, colors)}
-    # The accuracy of the values is 2.2 px: the calibration is good to 1 px, and the centre of a line that is about
-    # 4 px thick is good to 2 px. Its size in the data follows from the calibration. The plateaus of this figure differ
-    # from the stabilised temperatures in Fig. 16 of the paper by 0.11 °C (RMS), which also includes how the paper
-    # defines them.
+    # The accuracy of the visible points is 2.2 px: the calibration is good to 1 px, and the centre of a line that is
+    # about 4 px thick is good to 2 px. Its size in the data follows from the calibration (80 px per °C, 8 cycles per px).
+    # The plateaus of this figure differ from the stabilised temperatures in Fig. 16 of the paper by 0.11 °C (RMS), which
+    # also includes how the paper defines them.
+    # About 17 % of the points are filled where the curve is hidden (fill_hidden_stretches), mostly in the rise of the
+    # bundles at 5 °C and 3.7 °C. A filled point is only known to lie within the ink that covers it. After the first
+    # 150 cycles, half the height of that ink is below 0.12 °C for 75 % of the filled points and below 0.27 °C for 90 %.
+    # In the first 150 cycles all curves start in one band of ink up to 2 °C high, so the ink bounds a filled point only
+    # to ±1 °C there. The path is fixed at the origin and at the first visible point, at most 150 cycles later, and runs
+    # straight through the band. For an exponential rise (plateau 5 °C, time constant 250 cycles) that straight line is
+    # at most 0.17 °C off the curve, so these points are good to about 0.2 °C. The single accuracy below is that of the
+    # visible points.
     pixel_accuracy = 2.2
     return ExtractedFigure(lines, pixels, PixelCalibration(x_slope, x_intercept, y_slope, y_intercept), line_colors,
                             x_accuracy=pixel_accuracy * abs(x_slope), y_accuracy=pixel_accuracy * abs(y_slope))
