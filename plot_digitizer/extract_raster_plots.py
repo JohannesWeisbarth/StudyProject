@@ -515,7 +515,7 @@ def find_load_blocks(pixels: np.ndarray, frame: tuple[int, int, int, int], text_
 
 def extract_step_test(document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect,
                       tick_values: list[float], stresses: list[float], line_gap: int,
-                      block_length: float) -> ExtractedFigure:
+                      block_length: float, temperature_lead: float = 0.0) -> ExtractedFigure:
     """Digitize a figure that shows a whole step test: the temperature as one red line over the time, the load as grey
     bars, one per block. The figure is an image. The red line is cut into one curve per block, its x values stay the
     time of the figure, the start of every block is returned with it.
@@ -524,7 +524,9 @@ def extract_step_test(document: pymupdf.Document, page: pymupdf.Page, caption_re
     stresses: the σ_max of the blocks in time order, from the text of the paper.
     line_gap: the largest gap in pixel columns between the grey load lines of one block.
     block_length: the time of the cycles of one block in the unit of the time axis. The grey bars end a few pixels after
-    the cycles, when the line already drops, so a block ends at the end of its bar or after block_length."""
+    the cycles, when the line already drops, so a block ends at the end of its bar or after block_length.
+    temperature_lead: the time in the unit of the time axis by which the temperature line runs ahead of the load bars.
+    Every block is moved back by it."""
     xref, _ = find_figure_image(page, caption_rect)
     pixels = load_image_pixels(document, xref)
     logger.info(f"Figure image: xref {xref}, {pixels.shape[1]}x{pixels.shape[0]} px")
@@ -553,6 +555,7 @@ def extract_step_test(document: pymupdf.Document, page: pymupdf.Page, caption_re
     lines: dict[float, np.ndarray] = {}
     block_starts: dict[float, float] = {}
     for stress, (start, end) in zip(stresses, blocks):
+        start, end = start - temperature_lead / x_slope, end - temperature_lead / x_slope
         end = min(end, start + block_length / x_slope)
         in_block = (curve[:, 0] >= start) & (curve[:, 0] <= end)
         lines[stress] = np.column_stack([x_slope * curve[in_block, 0] + x_intercept, y_slope * curve[in_block, 1] + y_intercept])
@@ -578,5 +581,11 @@ def extract_dolbachin2025_fig7(document: pymupdf.Document, page: pymupdf.Page, c
     bending. F_max starts at 187.5 N and grows by 187.5 N per block, the outer fibre stress σ = F L / (b h²) with
     L = 150 mm, b = 50 mm, h = 5 mm is 22.5 MPa per block. A block is 5000 cycles at 5 Hz. The figure shows the first 10
     blocks, the specimen fails in the 11th. The blue capacitance line is not extracted."""
+    # The temperature line runs ahead of the load bars: in blocks 4 to 10 it starts rising 17 to 117 s before the bar
+    # starts and drops 17 to 117 s before the bar ends, and from rise to drop it takes 984 to 1051 s, the 1000 s of a
+    # block. The median of these 14 leads is 83 s (5 px). Blocks 1 to 3 rise too little to measure; the lead is constant
+    # over blocks 4 to 10, so it is applied to them too. The lead was measured on the figure, the trace of the red line
+    # against find_load_blocks.
     return extract_step_test(document, page, caption_rect, tick_values=list(range(6)),
-                             stresses=[22.5 * block for block in range(1, 11)], line_gap=6, block_length=1000.0)
+                             stresses=[22.5 * block for block in range(1, 11)], line_gap=6, block_length=1000.0,
+                             temperature_lead=83.0)
