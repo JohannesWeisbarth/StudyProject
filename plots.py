@@ -100,12 +100,12 @@ def plot_learned_parameters(paper: str, stress_levels: list[float], delta_T_stab
 
 
 def plot_losses(paper: str, train_losses: list[float], validation_losses: list[float], plot_path: Path) -> None:
-    """The training loss and the validation loss on the held-out curves over the optimizer steps, in one plot."""
+    """The training loss and the validation loss on the held-out curves after every epoch, in one plot."""
     figure, axis = plt.subplots(figsize=(7, 4))
     axis.plot(range(1, len(train_losses) + 1), train_losses, color="tab:blue", label="training")
     if validation_losses:
         axis.plot(range(1, len(validation_losses) + 1), validation_losses, color="tab:orange", label="validation (held out)")
-    axis.set_xlabel("Step")
+    axis.set_xlabel("Epoch")
     axis.set_ylabel("Relative MSE")
     # The loss spans orders of magnitude from the start to the end of the training.
     axis.set_yscale("log")
@@ -119,9 +119,9 @@ def plot_losses(paper: str, train_losses: list[float], validation_losses: list[f
 
 
 def plot_interpolation(paper: str, train_curves: list[Curve], test_curves: list[Curve], predictions: list[torch.Tensor],
-                       baseline_predictions: list[torch.Tensor], plot_path: Path) -> None:
-    """The held-out curves of a paper, measured (solid), predicted by the network (dashed) and by the linear interpolation
-    baseline (dotted) in the same color, over the training curves in gray."""
+                       baseline_predictions: list[torch.Tensor], baseline_name: str, plot_path: Path) -> None:
+    """The held-out curves of a paper, measured (solid), predicted by the network (dashed) and by the baseline (dotted) in the
+    same color, over the training curves of the paper in gray, if it has any."""
     figure, axis = plt.subplots(figsize=(7, 4.5))
     for curve in train_curves:
         axis.plot(curve["x"], curve["y"], color="lightgray", linewidth=1)
@@ -131,7 +131,7 @@ def plot_interpolation(paper: str, train_curves: list[Curve], test_curves: list[
         axis.plot(curve["x"], curve["y"], color=color, linewidth=1.5, label=f"{stress_level:g} % UTS measured")
         axis.plot(curve["x"], prediction, color=color, linewidth=1.5, linestyle="--", label=f"{stress_level:g} % UTS network")
         axis.plot(curve["x"], baseline, color=color, linewidth=1.5, linestyle=":",
-                  label=f"{stress_level:g} % UTS linear interpolation")
+                  label=f"{stress_level:g} % UTS {baseline_name}")
     axis.set_xlabel("Time [s]")
     axis.set_ylabel("Temperature rise [K]")
     axis.set_title(f"{paper}: held-out curves, training curves in gray")
