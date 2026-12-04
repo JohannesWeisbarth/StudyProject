@@ -9,10 +9,7 @@ from typing import TypedDict
 import torch
 from torch.utils.data import Dataset
 
-# The curves that end in failure, by paper, at their stress level as given in the paper. They have no plateau, so the
-# dataset leaves them out. Montesano2013_CS and Najd2022 state the failure; for Huang2019_IJF and Huang2020_EFM it is
-# inferred from the short or missing plateau. Jia2023 and Dolbachin2025 show no failing curve.
-FAILURE_CURVES = {"Montesano2013_CS": 85.0, "Huang2019_IJF": 90.0, "Huang2020_EFM": 85.0, "Najd2022": 170.0}
+from plot_digitizer.paper_setups import FAILURE_CURVES, PAPERS
 
 
 class Curve(TypedDict):
@@ -44,24 +41,26 @@ class CurveDataset(Dataset):
     - Dolbachin 2025."""
 
     def __init__(self, papers: list[str] | None = None, filepath: str = "results/digitization/extracted_curves.json", dtype: torch.dtype = torch.float32) -> None:
+        """Loads the curves of the papers (default: all in paper_setups.py) from the extracted curves, and their setup, stress
+        unit and UTS from paper_setups.py."""
         with open(filepath) as file:
             extracted_curves = json.load(file)
         if papers is None:
-            papers = list(extracted_curves)
+            papers = list(PAPERS)
         for paper_name in papers:
+            if paper_name not in PAPERS:
+                raise ValueError(f"Unknown paper {paper_name!r}. Choose papers from: {sorted(PAPERS)}!")
             if paper_name not in extracted_curves:
-                raise ValueError(f"Unknown paper {paper_name!r}. Choose papers from: {sorted(extracted_curves)}!")
+                raise ValueError(f"No curves of {paper_name!r} in {filepath}, run plot_digitizer/data_extractor.py.")
         self.curves: list[Curve] = []
-        for paper_name, paper_data in extracted_curves.items():
-            if paper_name not in papers:
-                continue
+        for paper_name in papers:
             # Exclude the failing cures for now, they might influence the training too much.
-            for stress, curve in sorted(paper_data["curves"].items(), key=lambda item: float(item[0])):
+            for stress, curve in sorted(extracted_curves[paper_name]["curves"].items(), key=lambda item: float(item[0])):
                 if float(stress) == FAILURE_CURVES.get(paper_name):
                     continue
                 self.curves.append({"paper_name": paper_name,
-                                    "stress_level": torch.tensor(float(stress) / paper_data["uts"], dtype=dtype),
-                                    "setup": paper_data["setup"],
+                                    "stress_level": torch.tensor(float(stress) / PAPERS[paper_name]["uts"], dtype=dtype),
+                                    "setup": PAPERS[paper_name]["setup"],
                                     "x": torch.tensor(curve["x"], dtype=dtype),
                                     "y": torch.tensor(curve["y"], dtype=dtype)})
 

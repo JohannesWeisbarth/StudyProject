@@ -50,7 +50,6 @@ class InterpolationSampler:
         batches = []
         for indices in self.indices.values():
             batch_size = self.batch_size or len(indices)
-            shuffled_indices = torch.randperm(len(indices), generator=self.generator).tolist()
             shuffled = [indices[position] for position in torch.randperm(len(indices), generator=self.generator).tolist()]
             # Collect the batches. Note that the last batch is smaller!
             batches += [shuffled[start:start + batch_size] for start in range(0, len(shuffled), batch_size)]

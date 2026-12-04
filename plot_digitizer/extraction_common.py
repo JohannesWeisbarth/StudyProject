@@ -1,6 +1,7 @@
 """Common functionality for extraction. Defines result return types, and shared constants and functions.
 
-What is known about a figure before the extraction is its FigureMetadata, hardcoded in main of data_extractor.py. What the
+What is known about a figure before the extraction is its FigureMetadata, hardcoded in main of data_extractor.py; what is
+known about the test of its paper is in paper_setups.py. What the
 extraction computes is its ExtractionResult. Every step is a function without side effects that returns only its own result.
 extract_figure in data_extractor.py runs the steps one after the other, collects their results and writes them into the
 ExtractionResult at the end:
@@ -17,6 +18,8 @@ import re
 from typing import NamedTuple
 
 import numpy as np
+
+from paper_setups import PAPERS
 
 # Maximum distance between a figure and its caption in pt.
 MAX_GAP = 150
@@ -57,9 +60,6 @@ class FigureMetadata(NamedTuple):
     figure: int                                     # number of the figure in its caption
     x_unit: str                                     # the unit of the x axis: "s", "h" or "cycles"
     y_is_absolute: bool                             # the y axis is the absolute temperature (True) or the temperature rise (False)
-    setup: dict[str, float | str | list[float] | None]  # the test setup of the paper, None where the paper does not state it
-    stress_unit: str                                # the unit of the stress levels: "% UTS" or "MPa" (σ_max)
-    uts: float                                      # the UTS in stress_unit, which a stress level is divided by
     dataset_name: str | None = None                 # the name of the curves in extracted_curves.json, if not paper_name
 
 
@@ -93,7 +93,7 @@ def x_to_seconds(x: np.ndarray | float, metadata: FigureMetadata) -> np.ndarray 
         return x
     if metadata.x_unit == "h":
         return 3600.0 * x
-    return x / metadata.setup["frequency_hz"]
+    return x / PAPERS[metadata.paper_name]["setup"]["frequency_hz"]
 
 
 def normalize_curves(extracted_data: dict[float, np.ndarray], metadata: FigureMetadata,

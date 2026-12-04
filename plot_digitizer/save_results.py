@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from extraction_common import ExtractionResult, FigureMetadata, PixelCalibration
+from paper_setups import PAPERS
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,8 @@ def save_figure(metadata: FigureMetadata, result: ExtractionResult) -> None:
 
     lines_to_frame(result.extracted_data).to_csv(f"{plot_path}_data.csv", index=False)
     # The result of the exttraction and the original plot are stored for comparison.
-    save_extracted_plot(result.extracted_data, f"{plot_path}_extracted.png", metadata.stress_unit, result.line_colors)
+    save_extracted_plot(result.extracted_data, f"{plot_path}_extracted.png", PAPERS[metadata.paper_name]["stress_unit"],
+                        result.line_colors)
     save_original_plot(result.original_plot, f"{plot_path}_original.png")
     save_overlay_plot(result.extracted_data, result.original_plot, result.calibration_data,
                       f"{plot_path}_overlay.png")
@@ -97,17 +99,16 @@ def save_figure(metadata: FigureMetadata, result: ExtractionResult) -> None:
 
 def save_curves(figures: list[tuple[FigureMetadata, ExtractionResult]]) -> None:
     """Write the normalized curves of all figures to results/digitization/extracted_curves.json, nested as
-    {paper: {"setup": {parameter: value}, "stress_unit": ..., "uts": ..., "accuracy": {"x": ..., "y": ...}, "curves": {stress level: {n, x, y}}}}.
-    The paper is the dataset name of the figure, or its paper name. The setup is the test setup of the paper, from its
-    FigureMetadata, as are the stress unit and the UTS in it. The accuracy is the uncertainty of the x values in s and
-    of the y values in K, it comes from the calibration of the extraction. For every curve n is the number of the point, x the time in s and y the temperature
-    rise. The stress level is the key as text in the stress unit, "% UTS" or "MPa", e.g. "87.5"."""
+    {paper: {"accuracy": {"x": ..., "y": ...}, "curves": {stress level: {n, x, y}}}}.
+    The paper is the dataset name of the figure, or its paper name. The test setup of the paper is not written, it is in
+    paper_setups.py. The accuracy is the uncertainty of the x values in s and of the y values in K, it comes from the
+    calibration of the extraction. For every curve n is the number of the point, x the time in s and y the temperature
+    rise. The stress level is the key as text in the stress unit of the paper, "% UTS" or "MPa", e.g. "87.5"."""
     curves: dict[str, dict] = {}
     for metadata, result in figures:
         accuracy = {"x": result.normalized_x_accuracy, "y": result.normalized_y_accuracy}
         paper_curves = curves.setdefault(metadata.dataset_name or metadata.paper_name,
-                                         {"setup": metadata.setup, "stress_unit": metadata.stress_unit, "uts": metadata.uts,
-                                          "accuracy": accuracy, "curves": {}})["curves"]
+                                         {"accuracy": accuracy, "curves": {}})["curves"]
         for stress_level, line in result.normalized_data.items():
             paper_curves[f"{stress_level:g}"] = {"n": np.arange(len(line)).tolist(), "x": line[:, 0].tolist(),
                                                  "y": line[:, 1].tolist()}
