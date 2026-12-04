@@ -11,8 +11,7 @@ from typing import Callable
 
 import pymupdf
 
-from extract_raster_plots import (extract_dolbachin2025_fig7, extract_jia2023_fig14, extract_najd2022_fig12,
-                                  extract_najd2022_fig13)
+from extract_raster_plots import extract_dolbachin2025_fig7, extract_jia2023_fig14, extract_najd2022_fig13
 from extract_vector_plots import extract_huang2019_fig10, extract_huang2020_fig7, extract_montesano2013_fig6
 from extraction_common import (ExtractedFigure, ExtractionError, ExtractionResult, FigureMetadata, normalize_curves,
                                x_to_seconds)
@@ -84,16 +83,17 @@ def main() -> None:
     # - the unit of the stress levels, % UTS or σ_max in MPa.
     # - the UTS in that unit, which a stress level is divided by: 100 for % UTS. The glass papers state no UTS, so the
     #   stress at which their step test failed stands in for it.
-    # Montesano2013 does not state the braid angle or the thickness.
+    # Montesano2013 does not state the braid angle. Its specimens are 25 mm wide and 3 mm thick, with an average UTS of
+    # 393 MPa.
     montesano2013 = FigureMetadata("Montesano2013_CS", 6, x_unit="cycles", y_is_absolute=True,
                                    setup={"frequency_hz": 10.0, "fibre_material": "carbon", "ply_angles_deg": None,
-                                          "volume_to_surface_mm": None},
+                                          "volume_to_surface_mm": 25.0 * 3.0 / (2 * (25.0 + 3.0))},
                                    stress_unit="% UTS", uts=100.0)
     huang2019 = FigureMetadata("Huang2019_IJF", 10, x_unit="cycles", y_is_absolute=False,
                                setup={"frequency_hz": 5.0, "fibre_material": "carbon", "ply_angles_deg": [0.0] * 8,
                                       "volume_to_surface_mm": 15.0 * 1.04 / (2 * (15.0 + 1.04))},
                                stress_unit="% UTS", uts=100.0)
-    # The thickness of Huang2020 is 16 plies of 0.128 mm.
+    # Huang2020 is 16 plies of 0.128 mm.
     huang2020 = FigureMetadata("Huang2020_EFM", 7, x_unit="s", y_is_absolute=False,
                                setup={"frequency_hz": 5.0, "fibre_material": "carbon", "ply_angles_deg": [45.0, -45.0] * 8,
                                       "volume_to_surface_mm": 25.0 * 2.048 / (2 * (25.0 + 2.048))},
@@ -110,10 +110,6 @@ def main() -> None:
                       "volume_to_surface_mm": 40.0 * 5.0 / (2 * (40.0 + 5.0))}
     najd2022 = FigureMetadata("Najd2022", 13, x_unit="h", y_is_absolute=False, setup=najd2022_setup, stress_unit="MPa",
                               uts=170.0)
-    # A specimen with embedded PVDF transducers, kept apart from the pristine specimen.
-    najd2022_smart = FigureMetadata("Najd2022", 12, x_unit="h", y_is_absolute=False, setup=najd2022_setup,
-                                    stress_unit="MPa", uts=170.0, dataset_name="Najd2022_smart")
-    # Four-point bending: the stresses are the outer fibre stresses.
     dolbachin2025 = FigureMetadata("Dolbachin2025", 7, x_unit="s", y_is_absolute=False,
                                    setup={"frequency_hz": 5.0, "fibre_material": "glass", "ply_angles_deg": [0.0, 90.0] * 22,
                                           "volume_to_surface_mm": 50.0 * 5.0 / (2 * (50.0 + 5.0))},
@@ -124,7 +120,6 @@ def main() -> None:
                (huang2020, extract_figure(huang2020, extract_huang2020_fig7)),
                (jia2023, extract_figure(jia2023, extract_jia2023_fig14)),
                (najd2022, extract_figure(najd2022, extract_najd2022_fig13)),
-               (najd2022_smart, extract_figure(najd2022_smart, extract_najd2022_fig12)),
                (dolbachin2025, extract_figure(dolbachin2025, extract_dolbachin2025_fig7))]
 
     for metadata, result in figures:

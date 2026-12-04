@@ -44,7 +44,9 @@ class ParameterizedExponential(torch.nn.Module):
         stress_levels = torch.stack([curve["stress_level"] for curve in train_curves]).double()
         self.register_buffer("stress_mean", stress_levels.mean())
         self.register_buffer("stress_std", stress_levels.std())
-        self.hidden_layer = torch.nn.Linear(1 + n_setup_features, hidden_units, dtype=torch.float64)
+        self.activation = torch.nn.Tanh()
+        self.input_layer = torch.nn.Linear(1 + n_setup_features, hidden_units, dtype=torch.float64)
+        self.hidden_layer = torch.nn.Linear(hidden_units, hidden_units, dtype=torch.float64)
         self.output_layer = torch.nn.Linear(hidden_units, 2, dtype=torch.float64)
         # The network starts at the mean of the starting values of the single-curve fits, for every input.
         guesses = [SimpleExponential(curve["x"], curve["y"]) for curve in train_curves]
@@ -58,7 +60,9 @@ class ParameterizedExponential(torch.nn.Module):
         features = torch.stack([setup_features(setup) for setup in setups])
         stress = (stress_level.double() - self.stress_mean) / self.stress_std
         inputs = torch.cat([stress[:, None], features], dim=1)
-        log_delta_T_stab, log_tau = self.output_layer(torch.tanh(self.hidden_layer(inputs))).unbind(-1)
+        out1 = self.activation(self.input_layer(inputs))
+        out2 = self.activation(self.hidden_layer(out1))
+        log_delta_T_stab, log_tau = self.output_layer(out2).unbind(-1)
         return log_delta_T_stab.exp(), log_tau.exp()
 
     def forward(self, batch: CurveBatch) -> torch.Tensor:

@@ -12,8 +12,7 @@ from torch.utils.data import Dataset
 # The curves that end in failure, by paper, at their stress level as given in the paper. They have no plateau, so the
 # dataset leaves them out. Montesano2013_CS and Najd2022 state the failure; for Huang2019_IJF and Huang2020_EFM it is
 # inferred from the short or missing plateau. Jia2023 and Dolbachin2025 show no failing curve.
-FAILURE_CURVES = {"Montesano2013_CS": 85.0, "Huang2019_IJF": 90.0, "Huang2020_EFM": 85.0, "Najd2022": 170.0,
-                 "Najd2022_smart": 170.0}
+FAILURE_CURVES = {"Montesano2013_CS": 85.0, "Huang2019_IJF": 90.0, "Huang2020_EFM": 85.0, "Najd2022": 170.0}
 
 
 class Curve(TypedDict):
@@ -41,7 +40,7 @@ class CurveDataset(Dataset):
     - Huang 2019
     - Huang 2020
     - Jia 2023
-    - Najd 2022 (both the pristine and smart specimen)
+    - Najd 2022
     - Dolbachin 2025."""
 
     def __init__(self, papers: list[str] | None = None, filepath: str = "results/digitization/extracted_curves.json", dtype: torch.dtype = torch.float32) -> None:

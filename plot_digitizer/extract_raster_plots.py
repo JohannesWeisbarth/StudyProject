@@ -483,13 +483,6 @@ def extract_najd2022_fig13(document: pymupdf.Document, page: pymupdf.Page, capti
                              stresses=[50.0 + 10.0 * block for block in range(13)], line_gap=10, block_length=2500.0 / 3600.0)
 
 
-def extract_najd2022_fig12(document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
-    """Digitize Fig. 12 of Najd2022: like Fig. 13, on a smart specimen with embedded PVDF transducers. The blue
-    capacitance line is not extracted."""
-    return extract_step_test(document, page, caption_rect, tick_values=list(range(9)),
-                             stresses=[50.0 + 10.0 * block for block in range(13)], line_gap=10, block_length=2500.0 / 3600.0)
-
-
 def extract_dolbachin2025_fig7(document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
     """Digitize Fig. 7 of Dolbachin2025: the temperature rise in °C over the time in s of a whole step test in four-point
     bending. F_max starts at 187.5 N and grows by 187.5 N per block, the outer fibre stress σ = F L / (b h²) with
