@@ -55,7 +55,7 @@ class ParameterizedExponential(torch.nn.Module):
 
     def predict_parameters(self, stress_level: torch.Tensor, setups: list[dict]) -> tuple[torch.Tensor, torch.Tensor]:
         """Predicts delta_T_stab in K and tau in s at every stress level, a fraction of UTS, in its setup. Both are
-        tensors of the shape of stress_level, (n,). It needs no measured curve, so it also predicts between the curves."""
+        tensors of the shape of stress_level, (n,)."""
         features = torch.stack([setup_features(setup) for setup in setups])
         stress = (stress_level.double() - self.stress_mean) / self.stress_std
         inputs = torch.cat([stress[:, None], features], dim=1)

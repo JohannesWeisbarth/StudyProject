@@ -1,9 +1,9 @@
 """The dataset class loads single curves. The curves must be batched for training / validation.
 
 To this end, two samplers are provided, for two different tasks:
-- InterpolationSampler: Only samples curves from a single paper. N many curves are held out (split_curves in curve_split.py).
+- InterpolationSampler: Only samples curves from a single paper. N many curves are held out.
   The task then is to interpolate the curves.
-- RandomCurveSampler: Mixes curves from different papers. N many papers are held out (split_plots in curve_split.py). The task,
+- RandomCurveSampler: Mixes curves from different papers. N many complete figures are held out. The task,
   then, is to predict heating behavior of the PMC across test setups.
 """
 from __future__ import annotations
