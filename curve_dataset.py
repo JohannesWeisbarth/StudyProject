@@ -9,7 +9,7 @@ from typing import TypedDict
 import torch
 from torch.utils.data import Dataset
 
-from plot_digitizer.paper_setups import FAILURE_CURVES, PAPERS
+from plot_digitizer.paper_setups import FAILURE_CURVES, PAPERS, curve_setup
 
 
 class Curve(TypedDict):
@@ -18,7 +18,10 @@ class Curve(TypedDict):
     paper_name: str
     # The stress level as a fraction of the UTS of the paper, e.g. 0.875 for 87.5 % UTS.
     stress_level: torch.Tensor
-    # The setup parameters of the paper.
+    # The number of the specimen at this stress level: 1, or 2 for a second specimen tested at the same stress level.
+    replicate: int
+    # The setup of the test of this curve. It is the setup of the paper, except where the curves of a paper differ, e.g. in
+    # the frequency (Han 2025) or the layup (Zhang 2026).
     setup: dict[str, float | str | list[float] | None]
     # The time in seconds, a tensor of shape (n_points,).
     x: torch.Tensor
@@ -27,8 +30,10 @@ class Curve(TypedDict):
 
 
 def curve_id(curve: Curve) -> str:
-    """Creates a unique name for each curve from paper_name@stress_level in %, e.g. "Jia2023@87.5"."""
-    return f"{curve['paper_name']}@{100.0 * float(curve['stress_level']):g}"
+    """Creates a unique name for each curve from paper_name@stress_level in %, e.g. "Jia2023@87.5", with "#2" for a second
+    specimen at the same stress level, e.g. "Han_2025@67.9208#2"."""
+    replicate = f"#{curve['replicate']}" if curve["replicate"] > 1 else ""
+    return f"{curve['paper_name']}@{100.0 * float(curve['stress_level']):g}{replicate}"
 
 
 class CurveDataset(Dataset):
@@ -38,11 +43,13 @@ class CurveDataset(Dataset):
     - Huang 2020
     - Jia 2023
     - Najd 2022
-    - Dolbachin 2025."""
+    - Dolbachin 2025
+    - Zhang 2026, two layups
+    - Han 2025, at 5 Hz and at a constant loading rate."""
 
     def __init__(self, papers: list[str] | None = None, filepath: str = "results/digitization/extracted_curves.json", dtype: torch.dtype = torch.float32) -> None:
-        """Loads the curves of the papers (default: all in paper_setups.py) from the extracted curves, and their setup, stress
-        unit and UTS from paper_setups.py."""
+        """Loads the curves of the papers (default: all in paper_setups.py) from the extracted curves, and the setup of every
+        curve, the stress unit and the UTS from paper_setups.py."""
         with open(filepath) as file:
             extracted_curves = json.load(file)
         if papers is None:
@@ -54,15 +61,22 @@ class CurveDataset(Dataset):
                 raise ValueError(f"No curves of {paper_name!r} in {filepath}, run plot_digitizer/data_extractor.py.")
         self.curves: list[Curve] = []
         for paper_name in papers:
-            # Exclude the failing cures for now, they might influence the training too much.
-            for stress, curve in sorted(extracted_curves[paper_name]["curves"].items(), key=lambda item: float(item[0])):
-                if float(stress) == FAILURE_CURVES.get(paper_name):
+            for stress_level, curve in extracted_curves[paper_name]["curves"].items():
+                # The stress level in the stress unit of the paper, with "#2" for a second specimen, e.g. "343#2".
+                stress, _, replicate = stress_level.partition("#")
+                # Exclude the failing cures for now, they might influence the training too much.
+                if float(stress) in FAILURE_CURVES.get(paper_name, []):
                     continue
+                # A stress level in % UTS is a fraction of the UTS already; one in MPa is divided by the UTS in MPa.
+                uts = 100.0 if PAPERS[paper_name]["stress_unit"] == "% UTS" else PAPERS[paper_name]["uts"]
                 self.curves.append({"paper_name": paper_name,
-                                    "stress_level": torch.tensor(float(stress) / PAPERS[paper_name]["uts"], dtype=dtype),
-                                    "setup": PAPERS[paper_name]["setup"],
+                                    "stress_level": torch.tensor(float(stress) / uts, dtype=dtype),
+                                    "replicate": int(replicate or 1),
+                                    "setup": curve_setup(paper_name, stress_level),
                                     "x": torch.tensor(curve["x"], dtype=dtype),
                                     "y": torch.tensor(curve["y"], dtype=dtype)})
+        # The papers in the given order, their curves in the order of the stress levels, a second specimen after the first.
+        self.curves.sort(key=lambda curve: (papers.index(curve["paper_name"]), float(curve["stress_level"]), curve["replicate"]))
 
     @classmethod
     def from_curves(cls, curves: list[Curve]) -> CurveDataset:

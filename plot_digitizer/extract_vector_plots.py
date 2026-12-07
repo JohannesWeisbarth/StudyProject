@@ -11,8 +11,8 @@ from typing import Callable
 import numpy as np
 import pymupdf
 
-from extraction_common import (MAX_GAP, ExtractionError, ExtractedFigure, PixelCalibration, hex_to_rgb, parse_stress_level,
-                           rgb_to_hex)
+from extraction_common import (MAX_GAP, ExtractionError, ExtractedFigure, PixelCalibration, parse_stress_level, hex_to_rgb,
+                               rgb_to_hex)
 
 logger = logging.getLogger(__name__)
 
@@ -118,13 +118,13 @@ def build_result(page: pymupdf.Page, caption_rect: pymupdf.Rect, plot_frame: pym
                  curves: list[np.ndarray], curve_names: list[str],
                  x_to_data: Callable[[np.ndarray], np.ndarray], y_to_data: Callable[[np.ndarray], np.ndarray],
                  x_accuracy: float, y_accuracy: float,
-                 line_colors: dict[float, np.ndarray] | None = None) -> ExtractedFigure:
+                 line_colors: dict[str, np.ndarray] | None = None) -> ExtractedFigure:
     """Convert the curves to data values, resampled to one point per pixel column of the rendered original figure, and add
     that figure and the accuracy of the values.
     line_colors are the colours of the curves in the paper, if they have different ones."""
     original_pixels, region = render_figure(page, plot_frame, caption_rect)
     calibration = PixelCalibration(*pixel_calibration(x_to_data, region.x0), *pixel_calibration(y_to_data, region.y0))
-    lines: dict[float, np.ndarray] = {}
+    lines: dict[str, np.ndarray] = {}
     for curve_name, curve_points in zip(curve_names, curves):
         x_values, y_values = x_to_data(curve_points[:, 0]), y_to_data(curve_points[:, 1])
         lines[parse_stress_level(curve_name)] = resample_curve(x_values, y_values, abs(calibration.x_slope))

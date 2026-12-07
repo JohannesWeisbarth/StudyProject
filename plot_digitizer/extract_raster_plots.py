@@ -14,8 +14,8 @@ import numpy as np
 import pymupdf
 from PIL import Image
 
-from extraction_common import (MAX_GAP, ExtractionError, ExtractedFigure, PixelCalibration, hex_to_rgb, parse_stress_level,
-                           rgb_to_hex)
+from extraction_common import (MAX_GAP, ExtractionError, ExtractedFigure, PixelCalibration, parse_stress_level, hex_to_rgb,
+                               rgb_to_hex)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,10 @@ MAX_STEP = 3                 # px a curve may move vertically per column beyond 
 GAP_SLOPE = 0.5              # px of extra vertical movement allowed per hidden column
 JUMP_COST = 0.2              # track score lost per px of vertical gap between the runs of two columns
 GAP_COST = 0.1               # track score lost per hidden column; low, so short visible pieces of a mostly hidden curve still connect
+# Several curves of the same colour (Han2025) are traced one after the other.
+REMOVE_BAND = 3              # px above and below a traced curve whose pixels of its colour are removed before the next curve
+MIN_PATH_COLUMNS = 5         # a path of fewer columns is noise, tracing stops
+MIN_PIECE_COLUMNS = 15       # min columns of a piece of a curve to be joined to it
 # Dolbachinn and Najd show figures of a whole step test: one red temperature line over the time, the blocks are marked by grey load bars.
 GREY_SATURATION = 20         # max difference between the colour channels of a grey pixel
 LIGHT_THRESHOLD = 235        # all colour channels above this count as white
@@ -411,7 +415,7 @@ def extract_jia2023_fig14(document: pymupdf.Document, page: pymupdf.Page, captio
     origin = (-x_intercept / x_slope, -y_intercept / y_slope)
     curves = [fill_hidden_stretches(curve, mask, origin) for curve in curves]
 
-    lines: dict[float, np.ndarray] = {
+    lines: dict[str, np.ndarray] = {
         parse_stress_level(curve_name): np.column_stack([x_slope * curve[:, 0] + x_intercept, y_slope * curve[:, 1] + y_intercept])
         for curve_name, curve in zip(names, curves)}
     if not lines:
@@ -433,6 +437,245 @@ def extract_jia2023_fig14(document: pymupdf.Document, page: pymupdf.Page, captio
     pixel_accuracy = 2.2
     return ExtractedFigure(lines, pixels, PixelCalibration(x_slope, x_intercept, y_slope, y_intercept), line_colors,
                             x_accuracy=pixel_accuracy * abs(x_slope), y_accuracy=pixel_accuracy * abs(y_slope))
+
+
+def panel_pixels(image: np.ndarray, panel: int) -> np.ndarray:
+    """The pixels of one of the two panels side by side in an image: 0 is the left one, 1 the right one. The panels are
+    separated by the widest run of empty columns in the middle third of the image."""
+    width = image.shape[1]
+    empty = ~(image[:, width // 3:2 * width // 3].min(axis=2) < LIGHT_THRESHOLD).any(axis=0)
+    gap_start, gap_end = longest_run(empty)
+    split_column = width // 3 + (gap_start + gap_end) // 2
+    return image[:, :split_column].copy() if panel == 0 else image[:, split_column:].copy()
+
+
+def trace_curves_of_color(columns: np.ndarray, rows: np.ndarray, count: int) -> list[np.ndarray]:
+    """Trace count curves that have the same colour, from the pixels of that colour -> list of (column, row) arrays.
+
+    The longest path through the pixels is a curve (track_curve). Its pixels are removed and the next path is traced,
+    until no pixels are left. Where two curves of the colour touch, removing the first one cuts the second one into
+    pieces. So the count longest paths are the curves, and every further piece of at least MIN_PIECE_COLUMNS columns
+    belongs to the curve that has no points in the columns of the piece and is closest to its ends. Shorter pieces are
+    the ends of steep rises, which fill_hidden_stretches restores."""
+    paths: list[np.ndarray] = []
+    while len(columns) > 0:
+        path = track_curve(columns, rows)
+        if len(path) < MIN_PATH_COLUMNS:
+            break
+        paths.append(path)
+        path_rows = dict(zip(path[:, 0].astype(int), path[:, 1]))
+        on_path = np.array([column in path_rows and abs(row - path_rows[column]) <= REMOVE_BAND
+                            for row, column in zip(rows, columns)])
+        columns, rows = columns[~on_path], rows[~on_path]
+    curves = paths[:count]
+    for piece in paths[count:]:
+        if len(piece) < MIN_PIECE_COLUMNS:
+            continue
+        free = [index for index, curve in enumerate(curves)
+                if not ((curve[:, 0] >= piece[0, 0]) & (curve[:, 0] <= piece[-1, 0])).any()]
+        if not free:
+            continue
+
+        def distance_to_piece(curve: np.ndarray) -> float:
+            """The vertical distance between the ends of the piece and the curve next to them."""
+            before, after = curve[curve[:, 0] < piece[0, 0]], curve[curve[:, 0] > piece[-1, 0]]
+            distances = [abs(before[-1, 1] - piece[0, 1])] if len(before) else []
+            distances += [abs(after[0, 1] - piece[-1, 1])] if len(after) else []
+            return min(distances, default=np.inf)
+
+        closest = min(free, key=lambda index: distance_to_piece(curves[index]))
+        joined = np.vstack([curves[closest], piece])
+        curves[closest] = joined[np.argsort(joined[:, 0])]
+    if len(curves) < count:
+        raise ExtractionError(f"Found {len(curves)} curves of one colour, expected {count}.")
+    return curves
+
+
+def find_inset_box(pixels: np.ndarray) -> tuple[int, int, int, int]:
+    """The orange dashed box around the zoomed inset of a plot -> (x_left, x_right, y_top, y_bottom). The plot has other
+    orange marks, a smaller dashed box around the zoomed region and an arrow, so the inset box is the widest group of
+    columns with orange. Its top and bottom are the rows that are orange over a large part of that width."""
+    channels = pixels.astype(int)
+    orange = ((channels[:, :, 0] > 200) & (channels[:, :, 1] > 100) & (channels[:, :, 1] < 170)
+              & (channels[:, :, 2] < 90))
+    x_left, x_right = max(dark_runs(orange.any(axis=0), max_gap=5), key=lambda run: run[1] - run[0])
+    box_rows = np.where(orange[:, x_left:x_right + 1].sum(axis=1) > 0.3 * (x_right - x_left))[0]
+    if len(box_rows) == 0:
+        raise ExtractionError("No orange inset box found.")
+    logger.info(f"Inset box (px): x {x_left}..{x_right}, y {box_rows[0]}..{box_rows[-1]}")
+    return x_left, x_right, int(box_rows[0]), int(box_rows[-1])
+
+
+def extract_zhang2026_fig_a2(document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect,
+                             panel: int) -> ExtractedFigure:
+    """Digitize one panel of Fig. A.2 of Zhang2026: the temperature rise in °C over the cycles at 20, 30, 45 and 50 % UTS.
+    Panel 0 is (a), the [±45]6s laminate, panel 1 is (b), the [-30/60]6s laminate. Both panels are in one image. The
+    curves of (b) are the second specimen at their stress level, e.g. "20#2"; paper_setups.py gives their layup.
+
+    Every panel has an inset that zooms into the first 2000 (a) or 3500 (b) cycles. The 45 and 50 % curves fail within
+    them, so they are taken from the inset, which resolves the cycles 6 (a) or 3.4 (b) times finer than the main plot. The
+    20 and 30 % curves are taken from the main plot, which shows them up to 20000 cycles."""
+    # The colours of the curves, rounded from the figure, and their names.
+    main_curves = {"#0a0a0a": "20% UTS", "#f03232": "30% UTS"}
+    inset_curves = {"#1464d7": "45% UTS", "#28a564": "50% UTS"}
+    xref, _ = find_figure_image(page, caption_rect)
+    image = load_image_pixels(document, xref)
+    logger.info(f"Figure image: xref {xref}, {image.shape[1]}x{image.shape[0]} px")
+    pixels = panel_pixels(image, panel)
+    replicate = "#2" if panel == 1 else ""
+
+    # The main plot. Its axes are calibrated with the tick labels, which are read by OCR.
+    text_boxes = read_text(pixels)
+    frame = find_image_frame(pixels)
+    x_slope, x_intercept = calibrate_axis(text_boxes, frame, "x", pixels)
+    y_slope, y_intercept = calibrate_axis(text_boxes, frame, "y", pixels)
+    mask = curve_ink_mask(pixels, frame, [box for box in text_boxes if not NUMBER_PATTERN.match(box[0])])
+    # The inset is not part of the main plot.
+    inset_left, inset_right, inset_top, inset_bottom = find_inset_box(pixels)
+    mask[inset_top - FRAME_MARGIN:inset_bottom + FRAME_MARGIN + 1, inset_left - FRAME_MARGIN:inset_right + FRAME_MARGIN + 1] = False
+    curves, colors = trace_curves(pixels, mask, np.array([hex_to_rgb(color) for color in main_curves]))
+    # Every curve starts at 0 cycles and 0 °C. The pixel of the origin follows from the calibration.
+    origin = (-x_intercept / x_slope, -y_intercept / y_slope)
+    lines: dict[str, np.ndarray] = {}
+    line_colors: dict[str, np.ndarray] = {}
+    for curve, color in zip(curves, colors):
+        curve = fill_hidden_stretches(curve, mask, origin)
+        stress_level = parse_stress_level(main_curves[rgb_to_hex(color)]) + replicate
+        lines[stress_level] = np.column_stack([x_slope * curve[:, 0] + x_intercept, y_slope * curve[:, 1] + y_intercept])
+        line_colors[stress_level] = color / 255.0
+
+    # The inset, inside its orange box. It has its own frame and tick labels.
+    inset = pixels[inset_top + FRAME_MARGIN + 1:inset_bottom - FRAME_MARGIN, inset_left + FRAME_MARGIN + 1:inset_right - FRAME_MARGIN]
+    inset_text_boxes = read_text(inset)
+    inset_frame = find_image_frame(inset)
+    inset_x_slope, inset_x_intercept = calibrate_axis(inset_text_boxes, inset_frame, "x", inset)
+    inset_y_slope, inset_y_intercept = calibrate_axis(inset_text_boxes, inset_frame, "y", inset)
+    inset_mask = curve_ink_mask(inset, inset_frame, [box for box in inset_text_boxes if not NUMBER_PATTERN.match(box[0])])
+    curves, colors = trace_curves(inset, inset_mask, np.array([hex_to_rgb(color) for color in inset_curves]))
+    inset_origin = (-inset_x_intercept / inset_x_slope, -inset_y_intercept / inset_y_slope)
+    for curve, color in zip(curves, colors):
+        curve = fill_hidden_stretches(curve, inset_mask, inset_origin)
+        stress_level = parse_stress_level(inset_curves[rgb_to_hex(color)]) + replicate
+        lines[stress_level] = np.column_stack([inset_x_slope * curve[:, 0] + inset_x_intercept,
+                                      inset_y_slope * curve[:, 1] + inset_y_intercept])
+        line_colors[stress_level] = color / 255.0
+    logger.info(f"Found {len(lines)} of {len(main_curves) + len(inset_curves)} curves")
+    if len(lines) != len(main_curves) + len(inset_curves):
+        raise ExtractionError(f"Found the curves {sorted(lines)}, expected 20, 30, 45 and 50 % UTS.")
+
+    # The accuracy is 2 px, as for Jia2023: the calibration is good to 1 px (the largest residual of a tick label is 1.1 px)
+    # and the centre of a line that is 3 to 4 px thick to 2 px. A pixel of the main plot is 30 cycles and 0.18 °C, one of
+    # the inset 4.9 (a) or 8.7 (b) cycles and 0.43 °C, so the coarser of the two is given for every curve. Where the inset
+    # and the main plot both show the 20 and 30 % curves, from 200 cycles to the end of the inset, they agree to 0.11 to
+    # 0.14 °C (RMS) with no offset, which checks the two calibrations against each other.
+    # The overlay draws all curves with the calibration of the main plot, so the curves of the inset lie on their copies
+    # in the main plot.
+    pixel_accuracy = 2.0
+    return ExtractedFigure(lines, pixels, PixelCalibration(x_slope, x_intercept, y_slope, y_intercept), line_colors,
+                           x_accuracy=pixel_accuracy * max(abs(x_slope), abs(inset_x_slope)),
+                           y_accuracy=pixel_accuracy * max(abs(y_slope), abs(inset_y_slope)))
+
+
+def extract_zhang2026_fig_a2_a(document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
+    """Digitize panel (a) of Fig. A.2 of Zhang2026, the [±45]6s laminate."""
+    return extract_zhang2026_fig_a2(document, page, caption_rect, panel=0)
+
+
+def extract_zhang2026_fig_a2_b(document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
+    """Digitize panel (b) of Fig. A.2 of Zhang2026, the [-30/60]6s laminate."""
+    return extract_zhang2026_fig_a2(document, page, caption_rect, panel=1)
+
+
+def extract_han2025_fig6a(document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
+    """Digitize the 10 curves of Fig. 6(a) of Han2025: the absolute temperature in °C over the normalized cycles n/N of
+    uninterrupted tests. Panel (b), the interrupted tests, is on the right of the same image.
+
+    At 5 Hz (solid) there are two specimens at 404, 343 and 292 MPa and one at 242 MPa, at a constant loading rate
+    (dashed) one specimen at 343, 292 and 242 MPa. A dashed curve is the last specimen of its stress level, "343#3",
+    "292#3" and "242#2"; paper_setups.py gives its frequency. The colour gives the stress level; the curves of one colour
+    are told apart by their mean temperature.
+
+    The x axis is n/N, the cycles to failure N of every curve come from the S-N data of the paper (Fig. 5, and Fig. 16,
+    where the markers overlap less). Fig. 5 and 6 together hold every specimen once: each specimen of 6(a) is one of the
+    specimens of its stress level and frequency that is not in 6(b). Where that leaves several, the rise of the curve
+    decides: with the cooling law of the paper, dT/dt = -3.63e-4 K/s (T - T0)² (Eq. 26), a constant heat input rises as
+    T0 + ΔT tanh(t / τ) with τ = 1 / (3.63e-4 ΔT), so the width s of the rise in n/N gives N = τ f / s. On the two curves
+    with a known N (7072 from the inset, and the 343 MPa curve of 6(b), 35.6k) it is good to ±20 %. It decides between
+    candidates far apart; where the rise is only a few pixels wide, or the candidates are close, the geometric mean of
+    the candidates is used, and its factor to them is the uncertainty of the time axis of that curve."""
+    # The curves of every colour in the order of their mean temperature, from the highest: their stress level and their
+    # cycles to failure.
+    curves_by_color = {
+        # 343 MPa at 5 Hz: the curve with the markers is N = 7072 (inset). The faster rising one fits N = 11.2k, the
+        # candidates are 11.6k and 35.6k; 35.6k is the interrupted curve of 6(b), which fits 30.0k.
+        # 343 MPa dashed (2.43 Hz): fits 20.3k, the candidates are 6.2k and 21.5k. Its twin in 6(b) rises 1.8 times slower,
+        # so it has the shorter life.
+        "#f81010": [("343#2", 11600.0), ("343", 7072.0), ("343#3", 21500.0)],
+        # 292 MPa at 5 Hz: the candidates are 92k, 101k and 183 to 186k. The lower curve fits 204k, so it is 185k. The
+        # upper one fits 101k, between 92k and 101k the rise of 6 px cannot decide: their geometric mean, ±5 %.
+        # 292 MPa dashed (2.85 Hz): the rise is 3 px wide; the geometric mean of 42k and 98k, ±1.5 times.
+        "#5a14f5": [("292", 96400.0), ("292#2", 185000.0), ("292#3", 64500.0)],
+        # 242 MPa: the rises are 3 to 4 px wide. At 5 Hz the geometric mean of 0.61M and 1.01M, ±1.3 times; dashed
+        # (3.44 Hz) of 0.50M and 1.33M, ±1.6 times.
+        "#0c78f8": [("242", 784000.0), ("242#2", 818000.0)],
+        # 404 MPa at 5 Hz: the third specimen, N = 1648, is the interrupted one of 6(b) (inset); these two are 919 and 1045,
+        # their geometric mean, ±7 %. They fail without a plateau.
+        "#289e33": [("404", 980.0), ("404#2", 980.0)],
+    }
+    # Regions of the plot without curves, in n/N and °C, read from the figure: the inset with the thermal images, the two
+    # legends, and the three markers of the 7072 curve, whose red outline is not part of it.
+    blanked_regions = [(0.03, 0.55, 63.5, 101.0), (0.60, 0.965, 73.5, 101.0), (0.68, 0.965, 20.0, 33.5),
+                       (0.085, 0.115, 52.0, 56.0), (0.49, 0.515, 53.0, 57.0), (0.98, 1.01, 61.0, 65.5)]
+    xref, _ = find_figure_image(page, caption_rect)
+    image = load_image_pixels(document, xref)
+    logger.info(f"Figure image: xref {xref}, {image.shape[1]}x{image.shape[0]} px")
+    pixels = panel_pixels(image, 0)
+
+    # The axes are calibrated with the tick labels, which are read by OCR.
+    text_boxes = read_text(pixels)
+    frame = find_image_frame(pixels)
+    x_slope, x_intercept = calibrate_axis(text_boxes, frame, "x", pixels)
+    y_slope, y_intercept = calibrate_axis(text_boxes, frame, "y", pixels)
+    mask = curve_ink_mask(pixels, frame, [box for box in text_boxes if not NUMBER_PATTERN.match(box[0])])
+    for x_start, x_end, y_start, y_end in blanked_regions:
+        columns = slice(int((x_start - x_intercept) / x_slope), int((x_end - x_intercept) / x_slope) + 1)
+        mask[int((y_end - y_intercept) / y_slope):int((y_start - y_intercept) / y_slope) + 1, columns] = False
+
+    rows, columns = np.where(mask)
+    palette = np.array([hex_to_rgb(color) for color in curves_by_color])
+    assignment, distances = nearest_color(pixels[rows, columns], palette)
+    traced: list[tuple[str, float, np.ndarray, np.ndarray]] = []
+    for color_index, (color, names) in enumerate(curves_by_color.items()):
+        in_color = (assignment == color_index) & (distances < COLOR_TOLERANCE)
+        curves = trace_curves_of_color(columns[in_color], rows[in_color], len(names))
+        # The highest mean temperature is the smallest mean row.
+        curves.sort(key=lambda curve: curve[:, 1].mean())
+        for (stress_level, cycles), curve in zip(names, curves):
+            traced.append((stress_level, cycles, palette[color_index], curve))
+    # Every test starts at the ambient temperature, which is the lowest first temperature of all curves (24.3 °C). Its
+    # pixel at n/N = 0 is the origin of every curve.
+    ambient_row = max(curve[0, 1] for *_, curve in traced)
+    origin = (-x_intercept / x_slope, ambient_row)
+
+    lines: dict[str, np.ndarray] = {}
+    line_colors: dict[str, np.ndarray] = {}
+    cycles_to_failure: dict[str, float] = {}
+    for stress_level, cycles, color, curve in traced:
+        curve = fill_hidden_stretches(curve, mask, origin)
+        lines[stress_level] = np.column_stack([x_slope * curve[:, 0] + x_intercept, y_slope * curve[:, 1] + y_intercept])
+        line_colors[stress_level] = color / 255.0
+        cycles_to_failure[stress_level] = cycles
+    expected = sum(len(names) for names in curves_by_color.values())
+    if len(lines) != expected:
+        raise ExtractionError(f"Found {len(lines)} of the {expected} curves of Fig. 6(a) of Han2025.")
+
+    # The accuracy is 2 px, as for Jia2023: a pixel is 0.0013 n/N and 0.13 °C. In s it is given for the longest life of the
+    # figure. The uncertainty of N is not in it: a wrong N stretches the time axis of its curve as a whole, by the factors
+    # given above.
+    pixel_accuracy = 2.0
+    return ExtractedFigure(lines, pixels, PixelCalibration(x_slope, x_intercept, y_slope, y_intercept), line_colors,
+                           x_accuracy=pixel_accuracy * abs(x_slope), y_accuracy=pixel_accuracy * abs(y_slope),
+                           cycles_to_failure=cycles_to_failure)
 
 
 def is_red(pixels: np.ndarray) -> np.ndarray:
@@ -552,14 +795,14 @@ def extract_step_test(document: pymupdf.Document, page: pymupdf.Page, caption_re
     inside[y_top:y_bottom - FRAME_MARGIN, x_left + FRAME_MARGIN:x_right - 2 * FRAME_MARGIN] = True
     curve = trace_single_line(red & inside)
 
-    lines: dict[float, np.ndarray] = {}
-    block_starts: dict[float, float] = {}
+    lines: dict[str, np.ndarray] = {}
+    block_starts: dict[str, float] = {}
     for stress, (start, end) in zip(stresses, blocks):
         start, end = start - temperature_lead / x_slope, end - temperature_lead / x_slope
         end = min(end, start + block_length / x_slope)
         in_block = (curve[:, 0] >= start) & (curve[:, 0] <= end)
-        lines[stress] = np.column_stack([x_slope * curve[in_block, 0] + x_intercept, y_slope * curve[in_block, 1] + y_intercept])
-        block_starts[stress] = x_slope * start + x_intercept
+        lines[f"{stress:g}"] = np.column_stack([x_slope * curve[in_block, 0] + x_intercept, y_slope * curve[in_block, 1] + y_intercept])
+        block_starts[f"{stress:g}"] = x_slope * start + x_intercept
     # The accuracy is 2 px: the ticks give the calibration to 1 px, the centre of a line that is 2 to 4 px thick is good to
     # 1 to 2 px, and the start of a block is good to 1 px.
     pixel_accuracy = 2.0
