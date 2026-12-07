@@ -2,7 +2,7 @@
 parameters over the stress level: the temperature plateau delta_T_stab, the time constant tau and the heating rate
 delta_T_stab / tau.
 
-    python fit_simple_exponential.py --papers Huang2019_IJF Huang2020_EFM
+    python fit_simple_exponential.py --figures huang2019_fig10 huang2020_fig7
 """
 from __future__ import annotations
 
@@ -40,13 +40,13 @@ def fit_simple_exponential(curve: Curve, steps: int, learning_rate: float) -> Si
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--papers", nargs="+", help="the papers to fit (default: all)")
+    parser.add_argument("--figures", nargs="+", help="the figures to fit (default: all)")
     parser.add_argument("--steps", type=int, default=3000, help="number of optimizer steps per curve")
     parser.add_argument("--learning-rate", type=float, default=0.05, help="learning rate")
     args = parser.parse_args()
 
     # The curves of a paper are sorted by stress level in the dataset.
-    dataset = CurveDataset(papers=args.papers)
+    dataset = CurveDataset(papers=args.figures)
     for paper in dataset.paper_names:
         curves = [curve for curve in dataset.curves if curve["paper_name"] == paper]
         stress_levels, delta_T_stabs, taus = [], [], []

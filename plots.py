@@ -1,6 +1,7 @@
 """The plots of the learned/fitted parameters over the stress level."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import matplotlib
@@ -119,25 +120,74 @@ def plot_losses(paper: str, train_losses: list[float], validation_losses: list[f
 
 
 def plot_interpolation(paper: str, train_curves: list[Curve], test_curves: list[Curve], predictions: list[torch.Tensor],
-                       baseline_predictions: list[torch.Tensor], baseline_name: str, plot_path: Path) -> None:
-    """The held-out curves of a paper, measured (solid), predicted by the network (dashed) and by the baseline (dotted) in the
-    same color, over the training curves of the paper in gray, if it has any."""
-    figure, axis = plt.subplots(figsize=(7, 4.5))
-    for curve in train_curves:
-        axis.plot(curve["x"], curve["y"], color="lightgray", linewidth=1)
-    for index, (curve, prediction, baseline) in enumerate(zip(test_curves, predictions, baseline_predictions)):
-        color = plt.cm.tab10(index % 10)
-        stress_level = 100 * float(curve["stress_level"])
-        axis.plot(curve["x"], curve["y"], color=color, linewidth=1.5, label=f"{stress_level:g} % UTS measured")
-        axis.plot(curve["x"], prediction, color=color, linewidth=1.5, linestyle="--", label=f"{stress_level:g} % UTS network")
-        axis.plot(curve["x"], baseline, color=color, linewidth=1.5, linestyle=":",
-                  label=f"{stress_level:g} % UTS {baseline_name}")
-    axis.set_xlabel("Time [s]")
-    axis.set_ylabel("Temperature rise [K]")
-    axis.set_title(f"{paper}: held-out curves, training curves in gray")
-    axis.legend(fontsize=8)
-    axis.grid(True, alpha=0.3)
-    figure.tight_layout()
+                       model_name: str, baseline_predictions: list[torch.Tensor], baseline_name: str, plot_path: Path) -> None:
+    """The held-out curves of a paper, one panel per curve: measured (black), predicted by the model (blue, dashed) and by the
+    baseline (orange, dotted), over the training curves of the paper in gray, if it has any. Every panel has its own scale,
+    set by the held-out curve and its predictions, not by the training curves."""
+    n_columns = min(len(test_curves), 3)
+    n_rows = math.ceil(len(test_curves) / n_columns)
+    figure, axes = plt.subplots(n_rows, n_columns, figsize=(4.5 * n_columns, 3.2 * n_rows), squeeze=False,
+                                layout="constrained")
+    for axis, curve, prediction, baseline in zip(axes.flat, test_curves, predictions, baseline_predictions):
+        axis.plot(curve["x"], curve["y"], color="black", linewidth=1.5, label="measured")
+        axis.plot(curve["x"], prediction, color="tab:blue", linewidth=1.5, linestyle="--", label=model_name)
+        axis.plot(curve["x"], baseline, color="tab:orange", linewidth=1.5, linestyle=":", label=baseline_name)
+        # The training curves behind, in gray. The limits stay those of the held-out curve and its predictions.
+        limits = axis.get_xlim(), axis.get_ylim()
+        for train_curve in train_curves:
+            axis.plot(train_curve["x"], train_curve["y"], color="lightgray", linewidth=1, zorder=0)
+        axis.set_xlim(limits[0])
+        axis.set_ylim(limits[1])
+        axis.set_title(f"{100 * float(curve['stress_level']):g} % UTS", fontsize=10)
+        axis.grid(True, alpha=0.3)
+    # The panels of an incomplete last row stay empty.
+    for axis in axes.flat[len(test_curves):]:
+        axis.set_visible(False)
+    figure.supxlabel("Time [s]")
+    figure.supylabel("Temperature rise [K]")
+    figure.suptitle(f"{paper}: held-out curves, training curves in gray")
+    figure.legend(*axes.flat[0].get_legend_handles_labels(), loc="outside right center", fontsize=9)
+    plot_path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(plot_path, dpi=150)
+    plt.close(figure)
+
+
+def plot_probabilistic_interpolation(paper: str, train_curves: list[Curve], test_curves: list[Curve], means: list[torch.Tensor],
+                                     lower_bounds: list[torch.Tensor], upper_bounds: list[torch.Tensor], model_name: str,
+                                     baseline_means: list[torch.Tensor], baseline_stds: list[torch.Tensor], baseline_name: str,
+                                     plot_path: Path) -> None:
+    """The held-out curves of a paper, one panel per curve: measured (black), the model's mean (blue, dashed) and central 95 %
+    interval (blue band), and the Gaussian baseline's mean (orange, dotted) and ±2 standard deviations (thin orange dotted
+    lines), over the training curves of the paper in gray, if it has any. Every panel has its own scale, set by the held-out
+    curve and its predictions, not by the training curves."""
+    n_columns = min(len(test_curves), 3)
+    n_rows = math.ceil(len(test_curves) / n_columns)
+    figure, axes = plt.subplots(n_rows, n_columns, figsize=(4.5 * n_columns, 3.2 * n_rows), squeeze=False,
+                                layout="constrained")
+    for axis, curve, mean, lower, upper, baseline_mean, baseline_std in zip(
+            axes.flat, test_curves, means, lower_bounds, upper_bounds, baseline_means, baseline_stds):
+        axis.plot(curve["x"], curve["y"], color="black", linewidth=1.5, label="measured")
+        axis.plot(curve["x"], mean, color="tab:blue", linewidth=1.5, linestyle="--", label=f"{model_name} mean")
+        axis.fill_between(curve["x"], lower, upper, color="tab:blue", alpha=0.2, linewidth=0, label=f"{model_name} 95 %")
+        axis.plot(curve["x"], baseline_mean, color="tab:orange", linewidth=1.5, linestyle=":", label=f"{baseline_name} mean")
+        axis.plot(curve["x"], baseline_mean - 2 * baseline_std, color="tab:orange", linewidth=0.75, linestyle=":",
+                  label=f"{baseline_name} ±2σ")
+        axis.plot(curve["x"], baseline_mean + 2 * baseline_std, color="tab:orange", linewidth=0.75, linestyle=":")
+        # The training curves behind, in gray. The limits stay those of the held-out curve and its predictions.
+        limits = axis.get_xlim(), axis.get_ylim()
+        for train_curve in train_curves:
+            axis.plot(train_curve["x"], train_curve["y"], color="lightgray", linewidth=1, zorder=0)
+        axis.set_xlim(limits[0])
+        axis.set_ylim(limits[1])
+        axis.set_title(f"{100 * float(curve['stress_level']):g} % UTS", fontsize=10)
+        axis.grid(True, alpha=0.3)
+    # The panels of an incomplete last row stay empty.
+    for axis in axes.flat[len(test_curves):]:
+        axis.set_visible(False)
+    figure.supxlabel("Time [s]")
+    figure.supylabel("Temperature rise [K]")
+    figure.suptitle(f"{paper}: held-out curves, training curves in gray")
+    figure.legend(*axes.flat[0].get_legend_handles_labels(), loc="outside right center", fontsize=9)
     plot_path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(plot_path, dpi=150)
     plt.close(figure)

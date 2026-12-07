@@ -9,7 +9,7 @@ from typing import TypedDict
 import torch
 from torch.utils.data import Dataset
 
-from plot_digitizer.paper_setups import FAILURE_CURVES, PAPERS
+from plot_digitizer.paper_setups import PAPERS, curve_id, curve_setup
 
 
 class Curve(TypedDict):
@@ -18,7 +18,9 @@ class Curve(TypedDict):
     paper_name: str
     # The stress level as a fraction of the UTS of the paper, e.g. 0.875 for 87.5 % UTS.
     stress_level: torch.Tensor
-    # The setup parameters of the paper.
+    # The unique ID of the curve
+    curve_id: str
+    # Setup of the test of this curve.
     setup: dict[str, float | str | list[float] | None]
     # The time in seconds, a tensor of shape (n_points,).
     x: torch.Tensor
@@ -26,23 +28,20 @@ class Curve(TypedDict):
     y: torch.Tensor
 
 
-def curve_id(curve: Curve) -> str:
-    """Creates a unique name for each curve from paper_name@stress_level in %, e.g. "Jia2023@87.5"."""
-    return f"{curve['paper_name']}@{100.0 * float(curve['stress_level']):g}"
-
-
 class CurveDataset(Dataset):
     """Represents the data extracted from the papers
     - Montesano 2013
     - Huang 2019
-    - Huang 2020
-    - Jia 2023
+    - Huang 2020, the first and the second tests
+    - Jia 2023, quasi-isotropic and cross-ply
     - Najd 2022
-    - Dolbachin 2025."""
+    - Dolbachin 2025
+    - Zhang 2026, [±45]6s and [-30/60]6s
+    - Han 2025, at 5 Hz and at a constant loading rate."""
 
-    def __init__(self, papers: list[str] | None = None, filepath: str = "results/digitization/extracted_curves.json", dtype: torch.dtype = torch.float32) -> None:
-        """Loads the curves of the papers (default: all in paper_setups.py) from the extracted curves, and their setup, stress
-        unit and UTS from paper_setups.py."""
+    def __init__(self, papers: list[str] | None = None, filepath: str = "results/digitization/extracted_curves.json", dtype: torch.dtype = torch.float32,
+                 include_failure_curves: bool = False) -> None:
+        """Loads the extracted curves with their setups. All curves are loaded by default, however this can be restricted."""
         with open(filepath) as file:
             extracted_curves = json.load(file)
         if papers is None:
@@ -54,15 +53,20 @@ class CurveDataset(Dataset):
                 raise ValueError(f"No curves of {paper_name!r} in {filepath}, run plot_digitizer/data_extractor.py.")
         self.curves: list[Curve] = []
         for paper_name in papers:
-            # Exclude the failing cures for now, they might influence the training too much.
-            for stress, curve in sorted(extracted_curves[paper_name]["curves"].items(), key=lambda item: float(item[0])):
-                if float(stress) == FAILURE_CURVES.get(paper_name):
+            for curve_name, curve in extracted_curves[paper_name]["curves"].items():
+                # The stress level in the stress unit of the paper, with "#2" for a second specimen, e.g. "343#2".
+                stress = curve_name.partition("#")[0]
+                if not include_failure_curves and float(stress) in PAPERS[paper_name]["failure_stress_levels"]:
                     continue
+                # A stress level in % UTS is a fraction of the UTS already.
+                uts = 100.0 if PAPERS[paper_name]["stress_unit"] == "% UTS" else PAPERS[paper_name]["uts"]
                 self.curves.append({"paper_name": paper_name,
-                                    "stress_level": torch.tensor(float(stress) / PAPERS[paper_name]["uts"], dtype=dtype),
-                                    "setup": PAPERS[paper_name]["setup"],
+                                    "stress_level": torch.tensor(float(stress) / uts, dtype=dtype),
+                                    "curve_id": curve_id(paper_name, curve_name),
+                                    "setup": curve_setup(paper_name, curve_name),
                                     "x": torch.tensor(curve["x"], dtype=dtype),
                                     "y": torch.tensor(curve["y"], dtype=dtype)})
+        self.curves.sort(key=lambda curve: (papers.index(curve["paper_name"]), float(curve["stress_level"]), curve["curve_id"]))
 
     @classmethod
     def from_curves(cls, curves: list[Curve]) -> CurveDataset:

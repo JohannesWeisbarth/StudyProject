@@ -11,8 +11,8 @@ from typing import Callable
 import numpy as np
 import pymupdf
 
-from extraction_common import (MAX_GAP, ExtractionError, ExtractedFigure, PixelCalibration, hex_to_rgb, parse_stress_level,
-                           rgb_to_hex)
+from extraction_common import (MAX_GAP, ExtractionError, ExtractedFigure, PixelCalibration, parse_stress_level, hex_to_rgb,
+                               rgb_to_hex)
 
 logger = logging.getLogger(__name__)
 
@@ -118,13 +118,13 @@ def build_result(page: pymupdf.Page, caption_rect: pymupdf.Rect, plot_frame: pym
                  curves: list[np.ndarray], curve_names: list[str],
                  x_to_data: Callable[[np.ndarray], np.ndarray], y_to_data: Callable[[np.ndarray], np.ndarray],
                  x_accuracy: float, y_accuracy: float,
-                 line_colors: dict[float, np.ndarray] | None = None) -> ExtractedFigure:
+                 line_colors: dict[str, np.ndarray] | None = None) -> ExtractedFigure:
     """Convert the curves to data values, resampled to one point per pixel column of the rendered original figure, and add
     that figure and the accuracy of the values.
     line_colors are the colours of the curves in the paper, if they have different ones."""
     original_pixels, region = render_figure(page, plot_frame, caption_rect)
     calibration = PixelCalibration(*pixel_calibration(x_to_data, region.x0), *pixel_calibration(y_to_data, region.y0))
-    lines: dict[float, np.ndarray] = {}
+    lines: dict[str, np.ndarray] = {}
     for curve_name, curve_points in zip(curve_names, curves):
         x_values, y_values = x_to_data(curve_points[:, 0]), y_to_data(curve_points[:, 1])
         lines[parse_stress_level(curve_name)] = resample_curve(x_values, y_values, abs(calibration.x_slope))
@@ -175,6 +175,47 @@ def extract_huang2020_fig7(_document: pymupdf.Document, page: pymupdf.Page, capt
     line_colors = {parse_stress_level(curve_names[color]): hex_to_rgb(color) / 255.0 for color in stroke_colors}
     return build_result(page, caption_rect, plot_frame, curves, [curve_names[color] for color in stroke_colors],
                         x_to_data, y_to_data, x_accuracy=0.12, y_accuracy=0.01, line_colors=line_colors)
+
+
+def extract_huang2020_fig8(page: pymupdf.Page, caption_rect: pymupdf.Rect, panel_top: float, panel_bottom: float,
+                           y_max: float, curve_name: str) -> ExtractedFigure:
+    """Digitize the second test in one panel of Fig. 8 of Huang2020: the temperature rise in °C over the time in s.
+    Every panel shows the first (solid) and the second test (dashed) of one specimen at one stress level. The first test is
+    the curve of Fig. 7, so only the second one is returned. The panel lies between panel_top and panel_bottom in pt."""
+    plot_frame = find_plot_frame(page, caption_rect, max_gap=caption_rect.y0 - panel_top,
+                                 search_area=pymupdf.Rect(0, panel_top, page.rect.x1, panel_bottom))
+    # The plot frame lies at the axis limits.
+    x_to_data = linear_map(plot_frame.x0, 0, plot_frame.x1, 1200)
+    y_to_data = linear_map(plot_frame.y1, 0, plot_frame.y0, y_max)
+
+    # Both curves are black. The first test is drawn before the second one.
+    curves, _ = collect_curves(page, plot_frame)
+    logger.info(f"Found {len(curves)} curves")
+    if len(curves) != 2:
+        raise ExtractionError(f"Found {len(curves)} curves, but a panel of Fig. 8 has 2.")
+    # The accuracy of the values is the largest deviation of a tick mark from the plot frame, in any panel: 0.15 s and 0.02 °C.
+    return build_result(page, caption_rect, plot_frame, [curves[1]], [curve_name], x_to_data, y_to_data,
+                        x_accuracy=0.15, y_accuracy=0.02)
+
+
+def extract_huang2020_fig8_a(_document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
+    """Digitize panel (a) of Fig. 8 of Huang2020, the second test at 65 % UTS."""
+    return extract_huang2020_fig8(page, caption_rect, panel_top=50, panel_bottom=180, y_max=20, curve_name="65% UTS")
+
+
+def extract_huang2020_fig8_b(_document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
+    """Digitize panel (b) of Fig. 8 of Huang2020, the second test at 70 % UTS."""
+    return extract_huang2020_fig8(page, caption_rect, panel_top=185, panel_bottom=315, y_max=25, curve_name="70% UTS")
+
+
+def extract_huang2020_fig8_c(_document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
+    """Digitize panel (c) of Fig. 8 of Huang2020, the second test at 75 % UTS."""
+    return extract_huang2020_fig8(page, caption_rect, panel_top=320, panel_bottom=450, y_max=40, curve_name="75% UTS")
+
+
+def extract_huang2020_fig8_d(_document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
+    """Digitize panel (d) of Fig. 8 of Huang2020, the second test at 80 % UTS."""
+    return extract_huang2020_fig8(page, caption_rect, panel_top=455, panel_bottom=585, y_max=45, curve_name="80% UTS")
 
 
 def extract_huang2019_fig10(_document: pymupdf.Document, page: pymupdf.Page, caption_rect: pymupdf.Rect) -> ExtractedFigure:
